@@ -1886,6 +1886,8 @@ class ExQt(QMainWindow):
             "Comparison completed",
             "\n".join(lines)
             + f"\n\nSettings that differ between groups (shown on the graph):\n{differences}"
+            + ("\n\nInside a group (runs pooled):\n" + "\n".join(result["within_group"])
+               if result.get("within_group") else "")
             + f"\n\nGraph:\n{result['plot']}"
             + (f"\n\nClasses:\n{result['class_plot']}" if result.get("class_plot") else "")
             + f"\n\nTable:\n{result['excel']}",

@@ -1660,6 +1660,34 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
     return fig
 
 
+#Replicates of one group may be expanded differently (feedback 2026-11-29: SON, POL II, MED1, Golgi, each
+#pooled over replicates). Sizes are already biological, so a different expansion factor does not block a group;
+#it is listed. Merge still refuses it.
+COMPARE_MAY_DIFFER_IN_GROUP = ("analysis.expansion_factor",)
+
+
+#One value per group: the shared value, or "a, b" when the runs of the group differ (only COMPARE_MAY_DIFFER_IN_GROUP).
+def _group_policy_value(runs, key):
+    values = list(dict.fromkeys(json.dumps(run["policy"].get(key), sort_keys=True, default=str) for run in runs))
+    if len(values) == 1:
+        return runs[0]["policy"].get(key)
+    decoded = [json.loads(value) for value in values]
+    numbers = sorted(value for value in decoded if isinstance(value, (int, float)))
+    others = [str(value) for value in decoded if not isinstance(value, (int, float))]
+    return ", ".join([f"{value:g}" for value in numbers] + others)
+
+
+def _within_group_notes(group_runs):
+    notes = []
+    for label, runs in group_runs:
+        for key in COMPARE_MAY_DIFFER_IN_GROUP:
+            value = _group_policy_value(runs, key)
+            if isinstance(value, str) and ", " in value:
+                notes.append(f"{label}: {key.split('.')[-1]} differs between its runs ({value}); "
+                             "sizes are biological, so the runs are pooled")
+    return notes
+
+
 #Groups side by side without pooling them under one QC policy (e.g. ExM vs IF, which differ in expansion
 #factor and size range). Runs inside a group must match; settings that differ between groups are listed.
 def _load_compare_groups(groups):
@@ -1701,7 +1729,7 @@ def _load_compare_groups(groups):
                          "primary": primary, "excluded": frames["excluded"], "raw": frames["raw"],
                          "min_size": float(min_size), "max_size": float(max_size)})
         inside = _merge_policy_comparison(runs)
-        mismatched = inside.loc[inside["compatible"] == "no"]
+        mismatched = inside.loc[(inside["compatible"] == "no") & ~inside["parameter"].isin(COMPARE_MAY_DIFFER_IN_GROUP)]
         if len(mismatched):
             details = [
                 f"{row['parameter']}: " + ", ".join(f"{run['run_id']}={row[run['run_id']]}" for run in runs)
@@ -1814,7 +1842,7 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
     keys = sorted({key for _, runs in group_runs for key in runs[0]["policy"]})
     difference_rows, differences = [], []
     for key in keys:
-        values = {label: runs[0]["policy"].get(key) for label, runs in group_runs}
+        values = {label: _group_policy_value(runs, key) for label, runs in group_runs}
         if len({json.dumps(value, sort_keys=True, default=str) for value in values.values()}) > 1:
             difference_rows.append({"parameter": key, **values})
             differences.append(f"{key}: " + ", ".join(f"{label}={value:g}" if isinstance(value, float)
@@ -1857,8 +1885,14 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
             "median_FA_of_nuclei": group_nuclei["median_FA"].median() if len(group_nuclei) else np.nan,
             "median_size_of_nuclei": group_nuclei["median_size"].median() if len(group_nuclei) else np.nan,
             "size_range": f"{runs[0]['min_size']:g}–{runs[0]['max_size']:g}",
-            "expansion_factor": runs[0]["policy"].get("analysis.expansion_factor"),
+            "expansion_factor": _group_policy_value(runs, "analysis.expansion_factor"),
         })
+    within_group = _within_group_notes(group_runs)
+    run_rows = [{
+        "group": label, "run": run["relative_run"],
+        "expansion_factor": run["policy"].get("analysis.expansion_factor"),
+        "nuclei": int(run["primary"]["nucleus_key"].nunique()), "primary_objects": len(run["primary"]),
+    } for label, runs in group_runs for run in runs]
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1869,6 +1903,7 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
         summary_numbers.to_excel(writer, sheet_name="Summary_Numbers", index=False)
         nucleus_metrics.to_excel(writer, sheet_name="Nucleus_Metrics", index=False)
         pd.DataFrame(group_rows).to_excel(writer, sheet_name="Per_Group", index=False)
+        pd.DataFrame(run_rows).to_excel(writer, sheet_name="Per_Run", index=False)
         nuclei_table.to_excel(writer, sheet_name="Per_Nucleus", index=False)
         pd.DataFrame(difference_rows, columns=["parameter"] + labels).to_excel(
             writer, sheet_name="Settings_Differences", index=False)
@@ -1882,9 +1917,12 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
             _style_table_sheet(sheet)
         _style_summary_table_sheet(writer.sheets["Summary_Per_Nucleus"])
 
-    note = ""
+    note_parts = []
     if differences:
-        note = "\n".join(textwrap.wrap("Settings differ between groups (not pooled): " + "; ".join(differences), 190))
+        note_parts.append("Settings differ between groups (not pooled): " + "; ".join(differences))
+    if within_group:
+        note_parts.append("Within a group: " + "; ".join(within_group))
+    note = "\n".join(line for part in note_parts for line in textwrap.wrap(part, 190))
     order, colors = labels, None
     group_colors = {label: COMPARISON_PALETTE[i % len(COMPARISON_PALETTE)] for i, label in enumerate(labels)}
     if per_nucleus:
@@ -1923,7 +1961,7 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
         fig.savefig(class_totals_plot, dpi=200)
         plt.close(fig)
     return {"plot": plot_path, "excel": excel_path, "class_plot": class_plot, "differences": differences,
-            "groups": group_rows, "summary_plot": summary_plot, "class_totals_plot": class_totals_plot}
+            "within_group": within_group, "groups": group_rows, "summary_plot": summary_plot, "class_totals_plot": class_totals_plot}
 
 
 def standard_size_eligible(df, min_size, max_size):

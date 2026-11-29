@@ -390,3 +390,28 @@ def test_no_class_chart_without_classes(tmp_path):
     result = compare_run_groups(_groups(tmp_path), tmp_path / "cmp.png")
     assert result["class_plot"] is None
     assert "Class_Percentages" not in pd.read_excel(result["excel"], sheet_name=None)
+
+
+# Replicates of one condensate may have different expansion factors (feedback 2026-11-29); every other setting
+# must still match inside a group.
+def test_replicates_with_different_expansion_factor_are_pooled_in_a_group(tmp_path):
+    _write_run(tmp_path / "SON" / "rep1" / "Result", 5.0, 3.9, 0.02, 2.0)
+    _write_run(tmp_path / "SON" / "rep2" / "Result", 6.0, 4.2, 0.02, 2.0)
+    _write_run(tmp_path / "MED1" / "rep1" / "Result", 8.0, 4.2, 0.02, 2.0)
+    result = compare_run_groups([("SON", tmp_path / "SON"), ("MED1", tmp_path / "MED1")], tmp_path / "cmp.png")
+    assert result["within_group"] == [
+        "SON: expansion_factor differs between its runs (3.9, 4.2); sizes are biological, so the runs are pooled"]
+    groups = pd.read_excel(result["excel"], sheet_name="Per_Group").set_index("group")
+    assert groups.loc["SON", "runs"] == 2 and groups.loc["SON", "expansion_factor"] == "3.9, 4.2"
+    runs = pd.read_excel(result["excel"], sheet_name="Per_Run")
+    assert sorted(runs.loc[runs["group"] == "SON", "expansion_factor"]) == [3.9, 4.2]
+    assert any(line.startswith("analysis.expansion_factor: SON=3.9, 4.2") for line in result["differences"])
+
+
+def test_other_settings_must_still_match_inside_a_group(tmp_path):
+    _write_run(tmp_path / "SON" / "rep1" / "Result", 5.0, 3.9, 0.02, 2.0)
+    _write_run(tmp_path / "SON" / "rep2" / "Result", 6.0, 4.2, 0.05, 2.0)
+    _write_run(tmp_path / "MED1" / "rep1" / "Result", 8.0, 4.2, 0.02, 2.0)
+    with pytest.raises(QCPolicyMismatchError) as error:
+        compare_run_groups([("SON", tmp_path / "SON"), ("MED1", tmp_path / "MED1")], tmp_path / "cmp.png")
+    assert "plot_min_size" in str(error.value) and "expansion_factor" not in str(error.value)
