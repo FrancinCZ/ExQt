@@ -14,6 +14,7 @@ from rezim_a_metrics import GRADIENT_ALPHA, GRADIENT_TEST, MODE_A_LAYER_SCHEME
 from provenance import code_provenance, file_sha256, input_file_record
 from reference_values import REFERENCE_VALUES
 from defaults import DEFAULT_SETTINGS
+from shape_metric import SHAPE_METRIC_NAMES, apply_shape_metric, normalize_shape_metric
 from lif_metadata import offset_from_lif
 from stack_aligner import AlignmentConfig, align_tiff_folder
 import sys
@@ -90,6 +91,12 @@ def apply_theme(dark):
     app = QApplication.instance()
     if app is not None:
         app.setStyleSheet(qdarktheme.load_stylesheet("dark" if dark else "light"))
+
+
+#Settings → Shape metric: which FA the reports, Merge and Compare use ("3d" or "xy").
+def _shape_metric_setting(settings=None):
+    settings = settings or QSettings("MyLab", "ExQt")
+    return normalize_shape_metric(settings.value("shape_metric", DEFAULT_SETTINGS["shape_metric"]))
 
 
 def _safe_bool(value, default=False):
@@ -270,11 +277,13 @@ class AnalysisWorker(QThread):
 
         min_size = p.get("plot_min_size", DEFAULT_SETTINGS["plot_min_size"])
         max_size = p.get("plot_max_size", DEFAULT_SETTINGS["plot_max_size"])
+        #Reports read the CSV with the chosen FA (Settings → Shape metric); the CSV itself keeps both.
+        shape_metric = normalize_shape_metric(p.get("shape_metric", DEFAULT_SETTINGS["shape_metric"]))
 
         #Every run: which object got which class, as an image (Classes.tif over the raw image, Classes.png).
         try:
             from class_maps import export_class_maps
-            class_frame = _prepare_reporting_frames(final_df, min_size, max_size)[3]
+            class_frame = _prepare_reporting_frames(apply_shape_metric(final_df, shape_metric), min_size, max_size)[3]
             written = export_class_maps(class_frame, output_folder, calibrations)
             if written:
                 self.progress.emit(f"Class images saved: {len(written) // 2} image(s).")
@@ -299,13 +308,14 @@ class AnalysisWorker(QThread):
                     generate_primary_csv=p.get("report_primary_csv", True),
                     generate_excluded_csv=p.get("report_excluded_csv", True),
                     generate_raw_audit_csv=p.get("report_raw_audit_csv", False),
+                    shape_metric=shape_metric,
                 )
                 names = [n for n in ("excel", "primary_csv", "excluded_csv", "all_objects_csv") if result.get(n)]
                 return f"Selected tables generated: {', '.join(names)}"
             report("report tables", tables)
         if wanted("report_standard_plots"):
             def standard_plots():
-                generate_plots(str(output_csv), min_size=min_size, max_size=max_size)
+                generate_plots(str(output_csv), min_size=min_size, max_size=max_size, shape_metric=shape_metric)
                 return "Graphs were generated."
             report("graphs", standard_plots)
         if wanted("report_mode_a_plots") and p.get("mode_a_enabled") and p["mode"] == "3d":
@@ -319,7 +329,7 @@ class AnalysisWorker(QThread):
                 # The report must see primary_qc_valid, which only exists after QC preparation.
                 qc_frame = _prepare_reporting_frames(final_df, min_size, max_size)[3]
                 export_partitioning_analysis(qc_frame, output_folder, file_stem=output_csv.stem,
-                                            min_size=min_size, max_size=max_size)
+                                            min_size=min_size, max_size=max_size, shape_metric=shape_metric)
                 return "Partitioning & Classification plots (K_part) were generated."
             report("Partitioning plots", partitioning)
 
@@ -345,6 +355,7 @@ class AnalysisWorker(QThread):
                 "auto_roi": p.get("auto_roi"),
                 "allow_z_edge": bool(p.get("allow_z_edge", DEFAULT_SETTINGS["qc_allow_z_edge"])),
                 "keep_small_objects": bool(p.get("keep_small_objects", DEFAULT_SETTINGS["qc_keep_small_objects"])),
+                "shape_metric": normalize_shape_metric(p.get("shape_metric", DEFAULT_SETTINGS["shape_metric"])),
                 "expansion_factor": p["expansion_factor"],
                 "min_voxels": p.get("min_voxels", DEFAULT_SETTINGS["raw_min_voxels"]),
                 "pixel_size_nm": uniform_xy,
@@ -728,7 +739,9 @@ class CompareRunsDialog(QDialog):
             "Add one folder per group, e.g. all ExM results and all IF results. Every ExQt run found in a "
             "folder (also in subfolders) belongs to its group. The groups are drawn side by side; they are "
             "not merged, so expansion factor and size range may differ between them.\n"
-            "Runs inside one group must share the same QC settings. The group name is editable."
+            "Runs inside one group must share the same QC settings (replicates may differ in expansion "
+            "factor). The group name is editable.\n"
+            f"FA panels and classes use: {SHAPE_METRIC_NAMES[_shape_metric_setting()]} (Settings → Shape metric)."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -802,7 +815,7 @@ class CompareRunsDialog(QDialog):
         if self.table.rowCount() < 2:
             return
         try:
-            nuclei = list_compare_nuclei(self.groups())
+            nuclei = list_compare_nuclei(self.groups(), shape_metric=_shape_metric_setting())
         except Exception as exc:
             self.nuclei_status.setText(f"Nuclei cannot be listed: {exc}")
             return
@@ -848,7 +861,8 @@ class MergeRunsDialog(QDialog):
             "statistic. The condition of a run is its top-level subfolder, e.g. Control/ and Test/; "
             "conditions are drawn side by side in the merged graphs.\n"
             "All ticked runs must share the same QC settings (expansion factor, size range, QC options). "
-            "Runs that differ are marked in red: untick them, or use Compare runs instead."
+            "Runs that differ are marked in red: untick them, or use Compare runs instead.\n"
+            f"FA panels and classes use: {SHAPE_METRIC_NAMES[_shape_metric_setting()]} (Settings → Shape metric)."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -899,7 +913,7 @@ class MergeRunsDialog(QDialog):
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         try:
-            runs = list_merge_runs(folder)
+            runs = list_merge_runs(folder, shape_metric=_shape_metric_setting())
         except Exception as exc:
             runs = []
             self.status.setText(f"Runs cannot be listed: {exc}")
@@ -1260,6 +1274,18 @@ class AdvancedSettingsDialog(QDialog):
         )
         form.addRow("", self.keep_small_check)
 
+        self.shape_metric_combo = QComboBox()
+        for key in ("3d", "xy"):
+            self.shape_metric_combo.addItem(SHAPE_METRIC_NAMES[key], key)
+        self.shape_metric_combo.setToolTip(
+            "Which FA the FA panels, per-nucleus tables and Globular/Elongated classes use. FA 3D includes the "
+            "Z axis; FA_xy uses only the spread in X and Y (the object seen from above), so an elongation along Z "
+            "from the PSF or a coarse Z step does not count. Choose FA_xy when most main axes point along Z "
+            "(PDF row 'Main axis within 30° of Z' far above 13.4 %), typically confocal/IF. The batch CSV keeps "
+            "both values, so Merge and Compare apply this choice to old runs too. Radial layer FA stays 3D."
+        )
+        form.addRow("Shape metric (FA):", self.shape_metric_combo)
+
         self.dark_mode_check = QCheckBox("Dark mode")
         form.addRow("Appearance:", self.dark_mode_check)
 
@@ -1306,6 +1332,7 @@ class AdvancedSettingsDialog(QDialog):
         self.mode_a_exclude_split_check.setChecked(_safe_bool(self.settings.value("mode_a_exclude_split_slices", DEFAULT_SETTINGS["mode_a_exclude_split_slices"])))
         self.allow_z_edge_check.setChecked(_safe_bool(self.settings.value("qc_allow_z_edge", DEFAULT_SETTINGS["qc_allow_z_edge"])))
         self.keep_small_check.setChecked(_safe_bool(self.settings.value("qc_keep_small_objects", DEFAULT_SETTINGS["qc_keep_small_objects"])))
+        self.shape_metric_combo.setCurrentIndex(max(0, self.shape_metric_combo.findData(_shape_metric_setting(self.settings))))
 
     def accept(self):
         self.settings.setValue("adv_pixel_size", self.pixel_size_spin.value())
@@ -1325,6 +1352,7 @@ class AdvancedSettingsDialog(QDialog):
         self.settings.setValue("mode_a_exclude_split_slices", self.mode_a_exclude_split_check.isChecked())
         self.settings.setValue("qc_allow_z_edge", self.allow_z_edge_check.isChecked())
         self.settings.setValue("qc_keep_small_objects", self.keep_small_check.isChecked())
+        self.settings.setValue("shape_metric", self.shape_metric_combo.currentData())
         super().accept()
 
     #Read the detector offset from a Leica .lif header; only photon counting sets a value.
@@ -1828,7 +1856,8 @@ class ExQt(QMainWindow):
         if not output_path.lower().endswith(".xlsx"):
             output_path += ".xlsx"
         try:
-            result = merge_statistics_folder(root, output_path, include_raw=include_raw, csv_paths=csv_paths)
+            result = merge_statistics_folder(root, output_path, include_raw=include_raw, csv_paths=csv_paths,
+                                             shape_metric=_shape_metric_setting(self.settings))
         except QCPolicyMismatchError as exc:
             QMessageBox.critical(
                 self,
@@ -1871,7 +1900,8 @@ class ExQt(QMainWindow):
         if not output_path:
             return
         try:
-            result = compare_run_groups(groups, output_path, nuclei=nuclei, per_nucleus=dialog.per_nucleus())
+            result = compare_run_groups(groups, output_path, nuclei=nuclei, per_nucleus=dialog.per_nucleus(),
+                                        shape_metric=_shape_metric_setting(self.settings))
         except QCPolicyMismatchError as exc:
             QMessageBox.critical(self, "Runs in a group differ", str(exc))
             return
@@ -1885,6 +1915,7 @@ class ExQt(QMainWindow):
             self,
             "Comparison completed",
             "\n".join(lines)
+            + f"\n\nFA panels and classes: {SHAPE_METRIC_NAMES[result.get('shape_metric', '3d')]}"
             + f"\n\nSettings that differ between groups (shown on the graph):\n{differences}"
             + ("\n\nInside a group (runs pooled):\n" + "\n".join(result["within_group"])
                if result.get("within_group") else "")
@@ -2204,6 +2235,7 @@ class ExQt(QMainWindow):
             **{key: DEFAULT_SETTINGS[key] for key in MODE_A_KEYS if key.startswith("mode_a_z_split_")},
             "allow_z_edge": _safe_bool(self.settings.value("qc_allow_z_edge", DEFAULT_SETTINGS["qc_allow_z_edge"])),
             "keep_small_objects": _safe_bool(self.settings.value("qc_keep_small_objects", DEFAULT_SETTINGS["qc_keep_small_objects"])),
+            "shape_metric": _shape_metric_setting(self.settings),
         }
 
         self.btn_run.setEnabled(False)

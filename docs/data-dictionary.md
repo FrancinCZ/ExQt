@@ -97,6 +97,8 @@ This reference document defines all 30+ columns exported in ExQt's primary measu
 | `radial_profile_reason` | - | `string` | Layer problems when `radial_profile_valid` is `False` (e.g. `empty_layer_shell`, `core_below_min_voxels`). |
 | `shell_voxels`, `middle_voxels`, `core_voxels` | voxels | `integer` | Voxels in each radial layer (0 = empty layer). Layers are thirds of the distance from the object edge to its centre, so an empty shell means the object is only a few voxels wide, not that it has only a core. |
 | `FA_xy` | - | `float` | Shape anisotropy in the XY plane only (0–1); not changed by an elongation along Z. |
+| `fa_metric` | - | `string` | Report tables only: `FA_3D` or `FA_xy`, the FA used for `A_object` and the shape classes (Settings → Shape metric). |
+| `A_object_3d`, `condensate_class_3d` | - | `float` / `string` | Report tables only, with Shape metric FA_xy: the original 3D FA and 3D-based class. |
 | `main_axis_angle_to_z_deg` | ° | `float` | Angle between the longest principal axis and Z (0 = along Z, 90 = in XY). |
 | `saturated_voxels` | voxels | `int` | Object voxels at the detector ceiling (`saturation_level_adu`). |
 | `saturation_level_adu` | ADU | `float` | Detector ceiling used for `saturated_voxels` (bit-depth limit reached by the image, else dtype maximum; NaN for float images). |

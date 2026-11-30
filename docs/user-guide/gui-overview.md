@@ -53,6 +53,7 @@ Click **Settings** in the top menu bar:
 | **Min. voxels per layer** | `20` | Minimum voxels for a valid layer FA and for the core. |
 | **Require Z-topology PASS** | Checked | Objects split along Z are not primary. |
 | **QC: Keep objects cut by the first/last Z slice** | Unchecked | For stacks that do not cover the whole nucleus in Z: objects touching only the first/last slice stay primary ($K_{\text{part}}$ usable, size/FA underestimated). Runs with and without it are not merged. |
+| **Shape metric (FA)** | FA 3D | Which FA the FA panels, per-nucleus tables and Globular/Elongated classes use: FA 3D (`A_object`) or FA_xy (XY only, an elongation along Z does not count). Choose FA_xy when the PDF row "Main axis within 30° of Z" is far above 13.4 %. Applied when reports, Merge and Compare read the CSV, so old runs can be switched without re-running; Merge and Compare use the current setting for all runs. Radial layer FA stays 3D. |
 | **QC: Keep objects too small for radial layers** | Unchecked | With Radial FA Profiling: objects too small for core/middle/shell stay primary for size, $K_{\text{part}}$ and object FA (class `Profile-Unavailable`). Removes the bias towards large objects for small structures. Runs with and without it are not merged. |
 | **Dark mode** | Off | Dark or light appearance; remembered for the next start. |
 
