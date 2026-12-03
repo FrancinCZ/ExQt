@@ -139,3 +139,21 @@ def test_size_axis_leaves_room_below_the_lower_bound():
     fig = build_condition_comparison_figure(primary, 0.007, 0.7)
     bound = [l for l in _panel(fig, "A").get_lines() if l.get_linestyle() == ":"]
     assert bound and np.isclose(bound[0].get_ydata()[0], 0.007)
+
+
+# Supervisor feedback 2026-12-02: the spread (box) comes from the nucleus medians, not from all objects.
+def test_box_is_built_from_nucleus_medians():
+    rows = []
+    for nucleus, k in enumerate((2.0, 4.0, 10.0)):
+        for i in range(50):
+            rows.append(dict(run_id="Control", filename=f"n{nucleus}.tif", cell_id=1, object_id=i + 1,
+                             volume_bio_um3=0.01, partition_coefficient=k, K_valid=True, A_object=0.3))
+    fig = build_condition_comparison_figure(pd.DataFrame(rows), 0.005, 2.0)
+    axis = _panel(fig, "B")
+    median_line = [l for l in axis.get_lines() if len(l.get_ydata()) == 2 and l.get_color() == "#333333"][0]
+    assert np.allclose(median_line.get_ydata(), 4.0)
+    whiskers = sorted(float(v) for l in axis.get_lines() for v in l.get_ydata()
+                      if l.get_linestyle() == "-" and l.get_color() != "#333333")
+    assert np.isclose(whiskers[0], 2.0) and np.isclose(whiskers[-1], 10.0)
+    boxes = [p for p in _panel(fig, "F").patches if p.__class__.__name__ == "PathPatch"]
+    assert len(boxes) == 1

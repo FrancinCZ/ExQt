@@ -1533,24 +1533,24 @@ def nucleus_summary(primary):
     return summary
 
 
-def _comparison_panel(axis, frame, summary, value_col, summary_col, conditions, colors, boxes=False,
+#Box = the nucleus medians of a condition (feedback 2026-12-02: the spread must come from the nuclei, not
+#from all objects); whiskers span min–max because there are only a few nuclei. Large dots = the nuclei.
+def _comparison_panel(axis, frame, summary, value_col, summary_col, conditions, colors, boxes=True,
                       show_objects=True):
     rng = np.random.default_rng(0)
     for position, condition in enumerate(conditions):
         objects = frame.loc[frame["condition"] == condition, value_col].dropna() if value_col else pd.Series(dtype=float)
         nuclei = summary.loc[summary["condition"] == condition, summary_col].dropna()
-        if boxes and len(objects):
-            box = axis.boxplot(objects, positions=[position], widths=0.55, showfliers=False, patch_artist=True,
-                               medianprops={"color": "#333333", "linewidth": 1.5})
+        if boxes and len(nuclei):
+            box = axis.boxplot(nuclei, positions=[position], widths=0.55, whis=(0, 100), showfliers=False,
+                               patch_artist=True, medianprops={"color": "#333333", "linewidth": 1.5})
             box["boxes"][0].set(facecolor=colors[condition], alpha=0.25, edgecolor="#555555")
         if len(objects) and show_objects:
             axis.scatter(position + rng.uniform(-0.2, 0.2, len(objects)), objects, s=10,
-                         alpha=0.5 if boxes else 0.25, color=colors[condition], edgecolors="none", zorder=2)
+                         alpha=0.3, color=colors[condition], edgecolors="none", zorder=2)
         if len(nuclei):
             axis.scatter(position + rng.uniform(-0.12, 0.12, len(nuclei)), nuclei, s=70, color=colors[condition],
                          edgecolors="black", linewidths=0.8, zorder=3)
-            if not boxes:
-                axis.hlines(nuclei.median(), position - 0.35, position + 0.35, color="black", linewidth=2.5, zorder=4)
     axis.set_xlim(-0.6, len(conditions) - 0.4)
 
 
@@ -1706,7 +1706,7 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
         if axis.get_legend_handles_labels()[0]:
             axis.legend(fontsize=9, loc="lower right", markerscale=1.5)
 
-    _comparison_panel(ax_n, frame, summary, None, "n_objects", conditions, colors)
+    _comparison_panel(ax_n, frame, summary, None, "n_objects", conditions, colors, show_objects=False)
     ax_n.set_ylim(0, max(1, summary["n_objects"].max()) * 1.2)
     ax_n.set_ylabel("QC-passed objects per nucleus")
     ax_n.set_title("F) Objects per nucleus", fontsize=13, fontweight="bold")
@@ -1715,10 +1715,11 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
         axis.set_xticks(range(len(conditions)))
         axis.set_xticklabels(tick_labels, fontsize=9)
     if show_objects:
-        heading = ("Conditions side by side — box and small dots: objects, large dots: nucleus medians.\n"
-                   "Compare conditions by nuclei, not by pooled objects.")
+        heading = ("Conditions side by side — large dots: nucleus medians, box: their spread (whiskers min–max), "
+                   "small dots: objects.\nCompare conditions by nuclei, not by pooled objects.")
     else:
-        heading = ("Conditions side by side — box: objects, large dots: nucleus medians; C, E: median of the objects "
+        heading = ("Conditions side by side — large dots: nucleus medians, box: their spread (whiskers min–max); "
+                   "C, E: median of the objects "
                    "per size bin, band = interquartile range.\nCompare conditions by nuclei, not by pooled objects. "
                    "Dotted line: lower size bound of the analysis.")
     fig.suptitle(heading, fontsize=11)
