@@ -20,6 +20,8 @@ DEFAULT_SETTINGS = {
     "qc_allow_z_edge": False,
     #QC: keep objects too small for three radial layers (size, K_part, object FA only); off by default.
     "qc_keep_small_objects": False,
+    #FA for the FA panels, per-nucleus tables and Globular/Elongated classes: "3d" (A_object) or "xy" (FA_xy).
+    "shape_metric": "3d",
     "mode_a_enabled": False,
     "mode_a_min_core_voxels": 20,
     "mode_a_exclude_split_slices": True,

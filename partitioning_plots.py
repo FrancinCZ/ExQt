@@ -10,6 +10,7 @@ import pandas as pd
 import seaborn as sns
 
 from reference_values import reference_value
+from shape_metric import apply_shape_metric, shape_metric_of
 
 
 #Legend text for the reference lines; the values are working values (reference_values.py).
@@ -250,7 +251,7 @@ def plot_phase_diagram_anisotropy_vs_partitioning(
         legend=show_legend,
     )
 
-    ax.set_xlabel(r"3D Fractional Anisotropy ($FA_{\mathrm{object}}$)", fontsize=10, fontweight="bold")
+    ax.set_xlabel(_fa_label(df), fontsize=10, fontweight="bold")
     ax.set_ylabel(r"Partitioning ($K_{\mathrm{part}}$)", fontsize=10, fontweight="bold")
     title = r"Phase Diagram ($FA$ vs. $K_{\mathrm{part}}$)"
     if standalone and sample_name:
@@ -394,14 +395,16 @@ def plot_volume_vs_anisotropy(
 
     #Reference lines (working values from reference_values.py)
     labels = _reference_labels()
-    ax.axhline(reference_value("fa_psf_elongation_limit"), color="#d62728", linestyle=":", linewidth=1.2, label=labels["psf"])
+    #The PSF elongation is along Z, which FA_xy leaves out, so the PSF line belongs to 3D FA only.
+    if shape_metric_of(df) != "xy":
+        ax.axhline(reference_value("fa_psf_elongation_limit"), color="#d62728", linestyle=":", linewidth=1.2, label=labels["psf"])
     ax.axhline(reference_value("fa_globular_boundary"), color="#888888", linestyle="--", linewidth=1.2, label=labels["globular"])
 
     ax.set_xscale("log")
     decimal_log_axis(ax.xaxis)
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel(r"Particle Volume ($\mu\mathrm{m}^3$)", fontsize=10, fontweight="bold")
-    ax.set_ylabel(r"3D Fractional Anisotropy ($FA_{\mathrm{object}}$)", fontsize=10, fontweight="bold")
+    ax.set_ylabel(_fa_label(df), fontsize=10, fontweight="bold")
     title = "Volume vs. Shape Anisotropy"
     if standalone and sample_name:
         title += f" — {sample_name}"
@@ -456,15 +459,17 @@ def _four_panel_figure(plot_df, title):
     k_vals = _k_values(plot_df)
     int_col = "mean_intensity" if "mean_intensity" in plot_df.columns else "intensity_mean"
     med_int = plot_df[int_col].median() if int_col in plot_df.columns and not plot_df[int_col].dropna().empty else None
-    handles += [Line2D([0], [0], color=color, linestyle=style, linewidth=1.4) for color, style in (
-        ("#d62728", "--"), ("#2ca02c", ":"), ("#333333", "--"), ("#d62728", ":"), ("#888888", "--"))]
-    labels = classes + [
-        "K = 1.0 (Baseline)",
-        f"Median K = {k_vals.median():.2f}" if not k_vals.empty else "Median K",
-        f"Median Density = {med_int:.0f} ADU" if med_int is not None else "Median Density",
-        _reference_labels()["psf"],
-        _reference_labels()["globular"],
+    lines = [
+        (("#d62728", "--"), "K = 1.0 (Baseline)"),
+        (("#2ca02c", ":"), f"Median K = {k_vals.median():.2f}" if not k_vals.empty else "Median K"),
+        (("#333333", "--"), f"Median Density = {med_int:.0f} ADU" if med_int is not None else "Median Density"),
+        (("#d62728", ":"), _reference_labels()["psf"]),
+        (("#888888", "--"), _reference_labels()["globular"]),
     ]
+    if shape_metric_of(plot_df) == "xy":
+        lines = [line for line in lines if line[1] != _reference_labels()["psf"]]
+    handles += [Line2D([0], [0], color=color, linestyle=style, linewidth=1.4) for (color, style), _ in lines]
+    labels = classes + [label for _, label in lines]
     fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.015), ncol=min(len(labels), 4),
             fontsize=8.5, frameon=True, facecolor="#fcfcfc", edgecolor="#cccccc", framealpha=0.98,
             title="Particle Classes & Biophysical Reference Lines", title_fontsize=9)
@@ -482,6 +487,12 @@ def _truthy(value):
 
 def _intensity_values(plot_df, column):
     return pd.to_numeric(plot_df[column], errors="coerce").dropna() if column in plot_df.columns else pd.Series([], dtype=float)
+
+
+def _fa_label(df):
+    if shape_metric_of(df) == "xy":
+        return r"Fractional Anisotropy in XY only ($FA_{xy}$)"
+    return r"3D Fractional Anisotropy ($FA_{\mathrm{object}}$)"
 
 
 #Rows of the PDF summary table. Intensities are raw ADU: comparable only between images acquired with the same settings.
@@ -507,7 +518,10 @@ def _summary_table_rows(plot_df, sample_name):
         rows.append(["Median FA in XY only (FA_xy)", f"{fa_xy.median():.2f}"])
     angle = pd.to_numeric(plot_df.get("main_axis_angle_to_z_deg"), errors="coerce").dropna() if "main_axis_angle_to_z_deg" in plot_df.columns else pd.Series(dtype=float)
     if not angle.empty:
-        rows.append(["Main axis within 30° of Z", f"{(angle <= 30).mean() * 100:.1f}% (random orientation: 13.4%)"])
+        near_z = (angle <= 30).mean()
+        hint = " - Z artifact likely, consider FA_xy" if near_z > 0.3 and shape_metric_of(plot_df) != "xy" else ""
+        rows.append(["Main axis within 30° of Z", f"{near_z * 100:.1f}% (random orientation: 13.4%){hint}"])
+    rows.append(["Shape metric (FA, classes)", "FA_xy (XY only)" if shape_metric_of(plot_df) == "xy" else "FA 3D"])
     if {"saturated_voxels", "volume_px"}.issubset(plot_df.columns):
         voxels = pd.to_numeric(plot_df["volume_px"], errors="coerce").sum()
         saturated = pd.to_numeric(plot_df["saturated_voxels"], errors="coerce").sum()
@@ -617,14 +631,20 @@ def export_partitioning_analysis(
     export_pngs: bool = True,
     min_size: float | None = None,
     max_size: float | None = None,
+    shape_metric: str | None = None,
 ) -> dict:
-    """Four-panel PNG, 2-page PDF and a summary JSON for the QC-passed objects."""
+    """Four-panel PNG, 2-page PDF and a summary JSON for the QC-passed objects.
+
+    shape_metric "3d"/"xy" switches the FA panels and classes (see shape_metric.py); None keeps the
+    metric the frame already has."""
     if isinstance(csv_or_df, (str, Path)):
         df = pd.read_csv(csv_or_df)
         file_stem = file_stem or Path(csv_or_df).stem
     else:
         df = csv_or_df.copy()
         file_stem = file_stem or "particle_analysis"
+    if shape_metric is not None:
+        df = apply_shape_metric(df, shape_metric)
 
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

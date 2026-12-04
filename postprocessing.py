@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 from partitioning_plots import MAIN_CLASS_ORDER, _get_particle_class_col, decimal_log_axis, ordered_class_counts
 from nucleus_stats import TABLE_NOTE, class_totals_figure, per_nucleus_table, summary_tables, table_figure
 from scale_reporting import load_scale_metadata, scale_correction_label
+from shape_metric import SHAPE_METRIC_NAMES, apply_shape_metric, fa_axis_label, normalize_shape_metric, shape_metric_of
 
 
 REPORT_PRIMARY_COLUMNS = [
@@ -25,7 +26,8 @@ REPORT_PRIMARY_COLUMNS = [
     "Delta_intensity_core_shell", "gradient_p_core_shell", "gradient_significant",
     "A_object", "A_shell", "A_middle", "A_core",
     "Delta_A_middle_shell", "Delta_A_core_middle", "Delta_A_core_shell",
-    "FA_xy", "main_axis_angle_to_z_deg", "radial_profile_valid", "radial_profile_reason", "saturated_voxels",
+    "FA_xy", "main_axis_angle_to_z_deg", "fa_metric", "A_object_3d", "condensate_class_3d",
+    "radial_profile_valid", "radial_profile_reason", "saturated_voxels",
     "shell_voxels", "middle_voxels", "core_voxels",
     "mode_a_core_voxels", "mode_a_z_topology_status",
     "mode_a_z_split_slice_fraction", "mode_a_object_touches_edge",
@@ -47,6 +49,7 @@ REPORT_EXCLUDED_COLUMNS = [
     "mode_a_qc_reason", "alignment_status", "touches_image_edge", "touches_roi_edge",
     "FA_xy", "main_axis_angle_to_z_deg", "saturated_voxels",
     "radial_profile_valid", "radial_profile_reason", "shell_voxels", "middle_voxels", "core_voxels",
+    "fa_metric", "condensate_class_3d",
 ]
 
 
@@ -194,6 +197,9 @@ def _qc_policy_entries(metadata, df, min_size, max_size):
         ("classification", "fa_globular_boundary", _metadata_value(
             metadata, "reference_values.fa_globular_boundary.value"
         ), True, "A_object boundary between Globular and Elongated classes (working value)."),
+        ("classification", "shape_metric", SHAPE_METRIC_NAMES[shape_metric_of(df)], False,
+        "FA used for the FA panels and Globular/Elongated classes (Settings → Shape metric); applied when "
+        "reading, the batch CSV is unchanged. Merge and Compare apply one metric to all runs."),
         ("analysis", "allow_z_edge", str(_metadata_value(
             metadata, "parameters.allow_z_edge", _single_column_value(df, "z_edge_allowed", False)
         )).strip().lower() in {"true", "1"}, True, "Objects cut only by the first/last Z slice kept in primary (size/FA underestimated)."),
@@ -659,6 +665,7 @@ def generate_excel_stats(
     generate_primary_csv=True,
     generate_excluded_csv=True,
     generate_raw_audit_csv=False,
+    shape_metric="3d",
 ):
     csv_path = Path(csv_filename)
     if not csv_path.exists():
@@ -672,7 +679,7 @@ def generate_excel_stats(
     output_primary_csv = csv_path.parent / f"{run_name}_Primary_Condensates.csv"
     output_excluded_csv = csv_path.parent / f"{run_name}_QC_Excluded.csv"
 
-    df = pd.read_csv(csv_path)
+    df = apply_shape_metric(pd.read_csv(csv_path), shape_metric)
     metadata, metadata_path = _load_run_metadata(csv_path)
     if min_size is None:
         min_size = _metadata_value(metadata, "parameters.plot_min_size", DEFAULT_SETTINGS["plot_min_size"])
@@ -1042,11 +1049,11 @@ def _generate_merge_plot(output_path, run_stats, primary):
     return plot_path
 
 
-def _load_merge_run(root, csv_path):
+def _load_merge_run(root, csv_path, shape_metric="3d"):
     metadata, metadata_path = _load_run_metadata(csv_path)
     if not metadata_path.exists():
         raise ValueError(f"Missing metadata for {csv_path}: expected {metadata_path.name}")
-    df = pd.read_csv(csv_path)
+    df = apply_shape_metric(pd.read_csv(csv_path), shape_metric)
     min_size = _metadata_value(metadata, "parameters.plot_min_size")
     max_size = _metadata_value(metadata, "parameters.plot_max_size")
     if min_size is None or max_size is None:
@@ -1080,12 +1087,12 @@ def _load_merge_run(root, csv_path):
 #Preview for the Merge dialog: one row per run found under the folder, with its condition
 #(top-level folder), nuclei and primary objects, and the QC settings in which it differs from
 #the most common setting among the runs (an empty list means it can be merged with them).
-def list_merge_runs(folder):
+def list_merge_runs(folder, shape_metric="3d"):
     root = Path(folder).resolve()
     runs, rows = [], []
     for csv_path in find_merge_source_csvs(root):
         try:
-            runs.append(_load_merge_run(root, csv_path))
+            runs.append(_load_merge_run(root, csv_path, shape_metric))
         except Exception as exc:
             rows.append({"run_id": _run_id(root, csv_path), "csv_path": str(csv_path),
                          "condition": condition_label(_run_id(root, csv_path)),
@@ -1148,7 +1155,7 @@ def build_nuclei_figure(primary, condition_col, conditions, min_size, max_size):
     panels = (
         ("size_value", "Biological volume (µm³)" if is_3d else "Biological area (µm²)", "A) Size per nucleus"),
         ("k_value", r"K$_{part}$ (object / nucleoplasm)", "B) K_part per nucleus"),
-        ("fa_value", "FA (object)", "C) FA per nucleus"),
+        ("fa_value", fa_axis_label(frame), "C) FA per nucleus"),
     )
     for axis, (column, ylabel, title) in zip(axes, panels):
         for position, key in enumerate(order_keys):
@@ -1211,7 +1218,7 @@ def _write_nucleus_figures(output_path, summary_text, nucleus_metrics, primary, 
     return summary_plot, nuclei_plot, class_totals_plot
 
 
-def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_paths=None):
+def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_paths=None, shape_metric="3d"):
 
     root = Path(folder).resolve()
     found = find_merge_source_csvs(root)
@@ -1223,7 +1230,7 @@ def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_pat
         found = [path for path in found if path.resolve() in chosen]
         if not found:
             raise ValueError("No runs were selected for the merge.")
-    runs = [_load_merge_run(root, csv_path) for csv_path in found]
+    runs = [_load_merge_run(root, csv_path, shape_metric) for csv_path in found]
 
     comparison = _merge_policy_comparison(runs)
     incompatible = comparison.loc[comparison["compatible"] == "no"]
@@ -1334,6 +1341,7 @@ def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_pat
         "excluded_count": len(merged_excluded),
         "raw_count": len(merged_raw),
         "qc_fingerprint": runs[0]["fingerprint"],
+        "shape_metric": normalize_shape_metric(shape_metric),
         "source_csvs": found,
     }
 
@@ -1452,8 +1460,9 @@ def build_standard_figure(df, min_size, max_size, title="", subtitle=""):
     decimal_log_axis(ax_size_k.xaxis)
     ax_size_k.set_xlabel(size_label)
 
-    ax_fa.set_title("D) FA per nucleus", fontsize=13, fontweight="bold")
-    ax_size_fa.set_title("E) Size vs FA", fontsize=13, fontweight="bold")
+    fa_name = "FA_xy" if shape_metric_of(df) == "xy" else "FA"
+    ax_fa.set_title(f"D) {fa_name} per nucleus", fontsize=13, fontweight="bold")
+    ax_size_fa.set_title(f"E) Size vs {fa_name}", fontsize=13, fontweight="bold")
     if has_fa:
         _per_nucleus_strip(ax_fa, plot_df, "A_object", order)
         valid_fa = plot_df.dropna(subset=["A_object", "size_plot"])
@@ -1465,7 +1474,7 @@ def build_standard_figure(df, min_size, max_size, title="", subtitle=""):
         ax_fa.set_xlabel("Nucleus")
     for axis in (ax_fa, ax_size_fa):
         axis.set_ylim(0.0, 1.0)
-        axis.set_ylabel("FA (object)")
+        axis.set_ylabel(fa_axis_label(df))
     ax_size_fa.set_xscale("log")
     ax_size_fa.set_xlim(min_size, max_size)
     decimal_log_axis(ax_size_fa.xaxis)
@@ -1623,12 +1632,13 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
             _panel_message(axis, "No valid K_part")
 
     _comparison_panel(ax_fa, frame, summary, "fa_value", "median_FA", conditions, colors, boxes=True)
-    ax_fa.set_title("D) FA", fontsize=13, fontweight="bold")
+    fa_name = "FA_xy" if shape_metric_of(primary) == "xy" else "FA"
+    ax_fa.set_title(f"D) {fa_name}", fontsize=13, fontweight="bold")
     _condition_scatter(ax_size_fa, frame, "fa_value", conditions, colors)
-    ax_size_fa.set_title("E) Size vs FA", fontsize=13, fontweight="bold")
+    ax_size_fa.set_title(f"E) Size vs {fa_name}", fontsize=13, fontweight="bold")
     for axis in (ax_fa, ax_size_fa):
         axis.set_ylim(0.0, 1.0)
-        axis.set_ylabel("FA (object)")
+        axis.set_ylabel(fa_axis_label(primary))
         if not has_fa:
             _panel_message(axis, "FA needs Radial FA Profiling")
 
@@ -1660,9 +1670,37 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
     return fig
 
 
+#Replicates of one group may be expanded differently (feedback 2026-11-29: SON, POL II, MED1, Golgi, each
+#pooled over replicates). Sizes are already biological, so a different expansion factor does not block a group;
+#it is listed. Merge still refuses it.
+COMPARE_MAY_DIFFER_IN_GROUP = ("analysis.expansion_factor",)
+
+
+#One value per group: the shared value, or "a, b" when the runs of the group differ (only COMPARE_MAY_DIFFER_IN_GROUP).
+def _group_policy_value(runs, key):
+    values = list(dict.fromkeys(json.dumps(run["policy"].get(key), sort_keys=True, default=str) for run in runs))
+    if len(values) == 1:
+        return runs[0]["policy"].get(key)
+    decoded = [json.loads(value) for value in values]
+    numbers = sorted(value for value in decoded if isinstance(value, (int, float)))
+    others = [str(value) for value in decoded if not isinstance(value, (int, float))]
+    return ", ".join([f"{value:g}" for value in numbers] + others)
+
+
+def _within_group_notes(group_runs):
+    notes = []
+    for label, runs in group_runs:
+        for key in COMPARE_MAY_DIFFER_IN_GROUP:
+            value = _group_policy_value(runs, key)
+            if isinstance(value, str) and ", " in value:
+                notes.append(f"{label}: {key.split('.')[-1]} differs between its runs ({value}); "
+                             "sizes are biological, so the runs are pooled")
+    return notes
+
+
 #Groups side by side without pooling them under one QC policy (e.g. ExM vs IF, which differ in expansion
 #factor and size range). Runs inside a group must match; settings that differ between groups are listed.
-def _load_compare_groups(groups):
+def _load_compare_groups(groups, shape_metric="3d"):
     labels = [str(label).strip().replace("/", "-").replace("\\", "-") for label, _ in groups]
     if len(groups) < 2:
         raise ValueError("Choose at least two folders to compare.")
@@ -1682,7 +1720,7 @@ def _load_compare_groups(groups):
             max_size = _metadata_value(metadata, "parameters.plot_max_size")
             if min_size is None or max_size is None:
                 raise ValueError(f"Missing analyzed biological size range in {metadata_path}")
-            df = pd.read_csv(csv_path)
+            df = apply_shape_metric(pd.read_csv(csv_path), shape_metric)
             raw, primary, excluded, _, _ = _prepare_reporting_frames(df, float(min_size), float(max_size))
             entries = qc_policy_fingerprint(metadata, df, float(min_size), float(max_size))[1]
             relative_run = _run_id(folder, csv_path)
@@ -1701,7 +1739,7 @@ def _load_compare_groups(groups):
                          "primary": primary, "excluded": frames["excluded"], "raw": frames["raw"],
                          "min_size": float(min_size), "max_size": float(max_size)})
         inside = _merge_policy_comparison(runs)
-        mismatched = inside.loc[inside["compatible"] == "no"]
+        mismatched = inside.loc[(inside["compatible"] == "no") & ~inside["parameter"].isin(COMPARE_MAY_DIFFER_IN_GROUP)]
         if len(mismatched):
             details = [
                 f"{row['parameter']}: " + ", ".join(f"{run['run_id']}={row[run['run_id']]}" for run in runs)
@@ -1744,8 +1782,8 @@ def _make_nucleus_labels_unique(group_runs):
 
 
 #Every nucleus with QC-passed objects in the chosen folders, for picking nuclei in Compare runs.
-def list_compare_nuclei(groups):
-    _, group_runs = _load_compare_groups(groups)
+def list_compare_nuclei(groups, shape_metric="3d"):
+    _, group_runs = _load_compare_groups(groups, shape_metric)
     nuclei = []
     for label, runs in group_runs:
         for run in runs:
@@ -1807,14 +1845,14 @@ def build_class_bar_figure(table, nucleus_table, order, colors):
     return fig
 
 
-def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
-    labels, group_runs = _load_compare_groups(groups)
+def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False, shape_metric="3d"):
+    labels, group_runs = _load_compare_groups(groups, shape_metric)
 
     #Each group has one policy now, so its first run stands for the group.
     keys = sorted({key for _, runs in group_runs for key in runs[0]["policy"]})
     difference_rows, differences = [], []
     for key in keys:
-        values = {label: runs[0]["policy"].get(key) for label, runs in group_runs}
+        values = {label: _group_policy_value(runs, key) for label, runs in group_runs}
         if len({json.dumps(value, sort_keys=True, default=str) for value in values.values()}) > 1:
             difference_rows.append({"parameter": key, **values})
             differences.append(f"{key}: " + ", ".join(f"{label}={value:g}" if isinstance(value, float)
@@ -1857,8 +1895,14 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
             "median_FA_of_nuclei": group_nuclei["median_FA"].median() if len(group_nuclei) else np.nan,
             "median_size_of_nuclei": group_nuclei["median_size"].median() if len(group_nuclei) else np.nan,
             "size_range": f"{runs[0]['min_size']:g}–{runs[0]['max_size']:g}",
-            "expansion_factor": runs[0]["policy"].get("analysis.expansion_factor"),
+            "expansion_factor": _group_policy_value(runs, "analysis.expansion_factor"),
         })
+    within_group = _within_group_notes(group_runs)
+    run_rows = [{
+        "group": label, "run": run["relative_run"],
+        "expansion_factor": run["policy"].get("analysis.expansion_factor"),
+        "nuclei": int(run["primary"]["nucleus_key"].nunique()), "primary_objects": len(run["primary"]),
+    } for label, runs in group_runs for run in runs]
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1869,6 +1913,7 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
         summary_numbers.to_excel(writer, sheet_name="Summary_Numbers", index=False)
         nucleus_metrics.to_excel(writer, sheet_name="Nucleus_Metrics", index=False)
         pd.DataFrame(group_rows).to_excel(writer, sheet_name="Per_Group", index=False)
+        pd.DataFrame(run_rows).to_excel(writer, sheet_name="Per_Run", index=False)
         nuclei_table.to_excel(writer, sheet_name="Per_Nucleus", index=False)
         pd.DataFrame(difference_rows, columns=["parameter"] + labels).to_excel(
             writer, sheet_name="Settings_Differences", index=False)
@@ -1882,9 +1927,12 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
             _style_table_sheet(sheet)
         _style_summary_table_sheet(writer.sheets["Summary_Per_Nucleus"])
 
-    note = ""
+    note_parts = []
     if differences:
-        note = "\n".join(textwrap.wrap("Settings differ between groups (not pooled): " + "; ".join(differences), 190))
+        note_parts.append("Settings differ between groups (not pooled): " + "; ".join(differences))
+    if within_group:
+        note_parts.append("Within a group: " + "; ".join(within_group))
+    note = "\n".join(line for part in note_parts for line in textwrap.wrap(part, 190))
     order, colors = labels, None
     group_colors = {label: COMPARISON_PALETTE[i % len(COMPARISON_PALETTE)] for i, label in enumerate(labels)}
     if per_nucleus:
@@ -1923,21 +1971,22 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False):
         fig.savefig(class_totals_plot, dpi=200)
         plt.close(fig)
     return {"plot": plot_path, "excel": excel_path, "class_plot": class_plot, "differences": differences,
-            "groups": group_rows, "summary_plot": summary_plot, "class_totals_plot": class_totals_plot}
+            "within_group": within_group, "groups": group_rows, "shape_metric": normalize_shape_metric(shape_metric), "summary_plot": summary_plot, "class_totals_plot": class_totals_plot}
 
 
 def standard_size_eligible(df, min_size, max_size):
     return _prepare_reporting_frames(df, min_size, max_size)[3]["size_eligible"]
 
 
-def generate_plots(csv_filename, min_size=DEFAULT_SETTINGS["plot_min_size"], max_size=DEFAULT_SETTINGS["plot_max_size"]):
+def generate_plots(csv_filename, min_size=DEFAULT_SETTINGS["plot_min_size"], max_size=DEFAULT_SETTINGS["plot_max_size"],
+                   shape_metric="3d"):
     plt.rcParams.update({"font.sans-serif": "DejaVu Sans", "font.family": "sans-serif"})
     csv_path = Path(csv_filename)
     if not csv_path.exists():
         print(f"Error: File '{csv_filename}' not found!")
         return
 
-    df = pd.read_csv(csv_path)
+    df = apply_shape_metric(pd.read_csv(csv_path), shape_metric)
     subtitle = scale_correction_label(load_scale_metadata(csv_path), df.columns)
     fig = build_standard_figure(df, min_size, max_size, title=csv_path.stem, subtitle=subtitle)
     output_plot = csv_path.parent / f"{csv_path.stem}_Analysis_Plots.png"

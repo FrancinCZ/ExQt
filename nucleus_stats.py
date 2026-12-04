@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from partitioning_plots import MAIN_CLASS_ORDER
+from shape_metric import shape_metric_of
 
 SHAPE_CLASSES = ("Elongated (High FA)", "Globular (Low FA)")
 PROFILE_CLASSES = ("Core-Enriched", "No Significant Gradient", "Shell-Enriched")
@@ -27,6 +28,14 @@ SUMMARY_METRICS = [
     ("Median particle volume [µm³]", "median_volume", "median"),
     ("Mean FA (object)", "mean_FA", "mean"),
 ]
+
+
+#The FA row names the metric the run was read with (Settings → Shape metric).
+def _summary_metrics(nuclei):
+    if shape_metric_of(nuclei) != "xy":
+        return SUMMARY_METRICS
+    return [("Mean FA_xy (object, XY only)", source, how) if source == "mean_FA" else (label, source, how)
+            for label, source, how in SUMMARY_METRICS]
 
 
 def _bool(series):
@@ -91,6 +100,7 @@ def per_nucleus_table(report_df, group_cols=()):
             "mean_volume": primary["_size"].mean(),
             "median_volume": primary["_size"].median(),
             "mean_FA": primary["_fa"].mean(),
+            "fa_metric": "FA_xy" if shape_metric_of(rows_of) == "xy" else "FA_3D",
         })
         row.update(_class_shares(primary[class_col]) if class_col else {})
         rows.append(row)
@@ -149,7 +159,7 @@ def summary_tables(nuclei, column_col=None, columns=None):
 
     text = {}
     numbers = []
-    metric_rows = [("Nuclei (ROIs)", None, "count")] + SUMMARY_METRICS + [
+    metric_rows = [("Nuclei (ROIs)", None, "count")] + _summary_metrics(nuclei) + [
         (name, name, "mean") for name in class_share_columns() if name in nuclei.columns
     ]
     for group_name, group in groups:
@@ -180,7 +190,7 @@ def nucleus_columns_table(nuclei, label_cols=("filename", "cell_id")):
             for c in label_cols if c in nuclei.columns
         )
         column = {"Nuclei (ROIs)": "1"}
-        for label, source, _ in SUMMARY_METRICS:
+        for label, source, _ in _summary_metrics(nuclei):
             if source in nuclei.columns:
                 value = row[source]
                 column[label] = "–" if not np.isfinite(value) else (
