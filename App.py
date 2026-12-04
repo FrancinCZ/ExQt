@@ -770,6 +770,8 @@ class CompareRunsDialog(QDialog):
         layout.addWidget(self.nuclei_status)
         self.per_nucleus_check = QCheckBox("Each nucleus as its own column (coloured by group)")
         layout.addWidget(self.per_nucleus_check)
+        self.show_objects_check = QCheckBox("Show all objects as dots (otherwise boxes and nucleus medians only)")
+        layout.addWidget(self.show_objects_check)
         self.table.itemChanged.connect(self._refresh_nuclei)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -835,6 +837,9 @@ class CompareRunsDialog(QDialog):
     def per_nucleus(self):
         return self.per_nucleus_check.isChecked()
 
+    def show_objects(self):
+        return self.show_objects_check.isChecked()
+
     def _update_ok(self):
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(self.table.rowCount() >= 2)
 
@@ -894,6 +899,8 @@ class MergeRunsDialog(QDialog):
 
         self.raw_check = QCheckBox("Include raw audit sheet (every raw component; normally not needed)")
         layout.addWidget(self.raw_check)
+        self.show_objects_check = QCheckBox("Show all objects as dots (otherwise boxes and nucleus medians only)")
+        layout.addWidget(self.show_objects_check)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Ok).setText("Merge")
@@ -949,6 +956,9 @@ class MergeRunsDialog(QDialog):
 
     def include_raw(self):
         return self.raw_check.isChecked()
+
+    def show_objects(self):
+        return self.show_objects_check.isChecked()
 
     def _update_ok(self, *_):
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(bool(self.selected_csvs()))
@@ -1845,6 +1855,7 @@ class ExQt(QMainWindow):
         root = dialog.root
         csv_paths = dialog.selected_csvs()
         include_raw = dialog.include_raw()
+        show_objects = dialog.show_objects()
         output_path, _ = QFileDialog.getSaveFileName(
             self,
             "Save merged statistics",
@@ -1857,7 +1868,8 @@ class ExQt(QMainWindow):
             output_path += ".xlsx"
         try:
             result = merge_statistics_folder(root, output_path, include_raw=include_raw, csv_paths=csv_paths,
-                                             shape_metric=_shape_metric_setting(self.settings))
+                                             shape_metric=_shape_metric_setting(self.settings),
+                                             show_objects=show_objects)
         except QCPolicyMismatchError as exc:
             QMessageBox.critical(
                 self,
@@ -1901,7 +1913,8 @@ class ExQt(QMainWindow):
             return
         try:
             result = compare_run_groups(groups, output_path, nuclei=nuclei, per_nucleus=dialog.per_nucleus(),
-                                        shape_metric=_shape_metric_setting(self.settings))
+                                        shape_metric=_shape_metric_setting(self.settings),
+                                        show_objects=dialog.show_objects())
         except QCPolicyMismatchError as exc:
             QMessageBox.critical(self, "Runs in a group differ", str(exc))
             return

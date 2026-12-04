@@ -1218,7 +1218,8 @@ def _write_nucleus_figures(output_path, summary_text, nucleus_metrics, primary, 
     return summary_plot, nuclei_plot, class_totals_plot
 
 
-def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_paths=None, shape_metric="3d"):
+def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_paths=None, shape_metric="3d",
+                            show_objects=False):
 
     root = Path(folder).resolve()
     found = find_merge_source_csvs(root)
@@ -1321,7 +1322,8 @@ def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_pat
     comparison_plot = None
     if len(merged_primary):
         comparison_plot = Path(output_path).with_name(f"{Path(output_path).stem}_Conditions.png")
-        fig = build_condition_comparison_figure(merged_primary, float(runs[0]["min_size"]), float(runs[0]["max_size"]))
+        fig = build_condition_comparison_figure(merged_primary, float(runs[0]["min_size"]), float(runs[0]["max_size"]),
+                                                show_objects=show_objects)
         fig.savefig(comparison_plot, dpi=300)
         plt.close(fig)
     summary_plot, nuclei_plot, class_totals_plot = _write_nucleus_figures(
@@ -1531,23 +1533,24 @@ def nucleus_summary(primary):
     return summary
 
 
-def _comparison_panel(axis, frame, summary, value_col, summary_col, conditions, colors, boxes=False):
+#Box = the nucleus medians of a condition (feedback 2026-12-02: the spread must come from the nuclei, not
+#from all objects); whiskers span min–max because there are only a few nuclei. Large dots = the nuclei.
+def _comparison_panel(axis, frame, summary, value_col, summary_col, conditions, colors, boxes=True,
+                      show_objects=True):
     rng = np.random.default_rng(0)
     for position, condition in enumerate(conditions):
         objects = frame.loc[frame["condition"] == condition, value_col].dropna() if value_col else pd.Series(dtype=float)
         nuclei = summary.loc[summary["condition"] == condition, summary_col].dropna()
-        if boxes and len(objects):
-            box = axis.boxplot(objects, positions=[position], widths=0.55, showfliers=False, patch_artist=True,
-                               medianprops={"color": "#333333", "linewidth": 1.5})
+        if boxes and len(nuclei):
+            box = axis.boxplot(nuclei, positions=[position], widths=0.55, whis=(0, 100), showfliers=False,
+                               patch_artist=True, medianprops={"color": "#333333", "linewidth": 1.5})
             box["boxes"][0].set(facecolor=colors[condition], alpha=0.25, edgecolor="#555555")
-        if len(objects):
+        if len(objects) and show_objects:
             axis.scatter(position + rng.uniform(-0.2, 0.2, len(objects)), objects, s=10,
-                         alpha=0.5 if boxes else 0.25, color=colors[condition], edgecolors="none", zorder=2)
+                         alpha=0.3, color=colors[condition], edgecolors="none", zorder=2)
         if len(nuclei):
             axis.scatter(position + rng.uniform(-0.12, 0.12, len(nuclei)), nuclei, s=70, color=colors[condition],
                          edgecolors="black", linewidths=0.8, zorder=3)
-            if not boxes:
-                axis.hlines(nuclei.median(), position - 0.35, position + 0.35, color="black", linewidth=2.5, zorder=4)
     axis.set_xlim(-0.6, len(conditions) - 0.4)
 
 
@@ -1559,6 +1562,46 @@ def _condition_scatter(axis, frame, value_col, conditions, colors):
         points = frame.loc[frame["condition"] == condition].dropna(subset=["size_value", value_col])
         axis.scatter(points["size_value"], points[value_col], s=20, alpha=0.6, color=colors[condition],
                      edgecolors="none", label=condition)
+
+
+#Without object dots (feedback 2026-12-02: all condensates make the graphs hard to read) the size panels
+#show, per condition, the median of the objects in log-spaced size bins with the interquartile band.
+#A bin needs SIZE_TREND_MIN_OBJECTS objects, so a few outliers do not draw a line.
+SIZE_TREND_BINS = 10
+SIZE_TREND_MIN_OBJECTS = 5
+
+
+def _condition_size_trend(axis, frame, value_col, conditions, colors, min_size, max_size):
+    edges = np.logspace(np.log10(min_size), np.log10(max_size), SIZE_TREND_BINS + 1)
+    centres = np.sqrt(edges[:-1] * edges[1:])
+    for condition in conditions:
+        points = frame.loc[frame["condition"] == condition].dropna(subset=["size_value", value_col])
+        bins = np.digitize(points["size_value"], edges) - 1
+        rows = []
+        for index in range(SIZE_TREND_BINS):
+            values = points.loc[bins == index, value_col]
+            if len(values) >= SIZE_TREND_MIN_OBJECTS:
+                rows.append((centres[index], values.median(), values.quantile(0.25), values.quantile(0.75)))
+        if not rows:
+            continue
+        x, median, low, high = (np.array(column) for column in zip(*rows))
+        axis.fill_between(x, low, high, color=colors[condition], alpha=0.2, linewidth=0)
+        axis.plot(x, median, "-o", color=colors[condition], linewidth=2, markersize=5, label=condition)
+
+
+#Size axes start half a decade below the analysed lower bound (feedback 2026-12-02: the smallest objects
+#sat on the lower edge) and end a quarter decade above the upper bound; the bound itself is a dotted line.
+SIZE_AXIS_MARGIN_BELOW = 10 ** 0.5
+SIZE_AXIS_MARGIN_ABOVE = 10 ** 0.25
+
+
+def size_axis_limits(min_size, max_size):
+    return min_size / SIZE_AXIS_MARGIN_BELOW, max_size * SIZE_AXIS_MARGIN_ABOVE
+
+
+def _mark_size_bound(axis, min_size, vertical):
+    style = {"color": "#888888", "linestyle": ":", "linewidth": 1.2, "zorder": 1}
+    (axis.axvline if vertical else axis.axhline)(min_size, **style)
 
 
 #The six standard panels with one box per condition (Merge: condition = top-level folder) and the scatter
@@ -1579,7 +1622,8 @@ def fitted_k_axis(values):
     return low, high, [step for step in K_AXIS_STEPS if low <= step <= high]
 
 
-def build_condition_comparison_figure(primary, min_size, max_size, order=None, note="", colors=None, fit_k_axis=False):
+def build_condition_comparison_figure(primary, min_size, max_size, order=None, note="", colors=None, fit_k_axis=False,
+                                      show_objects=False):
     sns.set_theme(style="ticks")
     frame = primary.copy()
     if "condition" not in frame.columns:
@@ -1606,19 +1650,29 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
     has_k = frame["k_value"].notna().any()
     has_fa = frame["fa_value"].notna().any()
 
+    def _size_panel(axis, data, value_col, names, palette):
+        if show_objects:
+            _condition_scatter(axis, data, value_col, names, palette)
+        else:
+            _condition_size_trend(axis, data, value_col, names, palette, min_size, max_size)
+
     fig, axes = plt.subplots(2, 3, figsize=(max(20, 2.2 * len(conditions) * 3 + 4), 12))
     (ax_size, ax_k, ax_size_k), (ax_fa, ax_size_fa, ax_n) = axes
 
-    _comparison_panel(ax_size, frame, summary, "size_value", "median_size", conditions, colors, boxes=True)
+    size_limits = size_axis_limits(min_size, max_size)
+    _comparison_panel(ax_size, frame, summary, "size_value", "median_size", conditions, colors, boxes=True,
+                      show_objects=show_objects)
     ax_size.set_yscale("log")
-    ax_size.set_ylim(min_size, max_size)
+    ax_size.set_ylim(*size_limits)
+    _mark_size_bound(ax_size, min_size, vertical=False)
     decimal_log_axis(ax_size.yaxis)
     ax_size.set_ylabel(size_label)
     ax_size.set_title("A) Size", fontsize=13, fontweight="bold")
 
-    _comparison_panel(ax_k, frame, summary, "k_value", "median_K", conditions, colors, boxes=True)
+    _comparison_panel(ax_k, frame, summary, "k_value", "median_K", conditions, colors, boxes=True,
+                      show_objects=show_objects)
     ax_k.set_title("B) K_part", fontsize=13, fontweight="bold")
-    _condition_scatter(ax_size_k, frame, "k_value", conditions, colors)
+    _size_panel(ax_size_k, frame, "k_value", conditions, colors)
     ax_size_k.set_title("C) Size vs K_part", fontsize=13, fontweight="bold")
     for axis in (ax_k, ax_size_k):
         axis.axhline(1.0, color=STANDARD_BASELINE_COLOR, linestyle="--", linewidth=1.2)
@@ -1631,10 +1685,11 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
         if not has_k:
             _panel_message(axis, "No valid K_part")
 
-    _comparison_panel(ax_fa, frame, summary, "fa_value", "median_FA", conditions, colors, boxes=True)
+    _comparison_panel(ax_fa, frame, summary, "fa_value", "median_FA", conditions, colors, boxes=True,
+                      show_objects=show_objects)
     fa_name = "FA_xy" if shape_metric_of(primary) == "xy" else "FA"
     ax_fa.set_title(f"D) {fa_name}", fontsize=13, fontweight="bold")
-    _condition_scatter(ax_size_fa, frame, "fa_value", conditions, colors)
+    _size_panel(ax_size_fa, frame, "fa_value", conditions, colors)
     ax_size_fa.set_title(f"E) Size vs {fa_name}", fontsize=13, fontweight="bold")
     for axis in (ax_fa, ax_size_fa):
         axis.set_ylim(0.0, 1.0)
@@ -1644,12 +1699,14 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
 
     for axis in (ax_size_k, ax_size_fa):
         axis.set_xscale("log")
-        axis.set_xlim(min_size, max_size)
+        axis.set_xlim(*size_limits)
+        _mark_size_bound(axis, min_size, vertical=True)
         decimal_log_axis(axis.xaxis)
         axis.set_xlabel(size_label)
-        axis.legend(fontsize=9, loc="lower right", markerscale=1.5)
+        if axis.get_legend_handles_labels()[0]:
+            axis.legend(fontsize=9, loc="lower right", markerscale=1.5)
 
-    _comparison_panel(ax_n, frame, summary, None, "n_objects", conditions, colors)
+    _comparison_panel(ax_n, frame, summary, None, "n_objects", conditions, colors, show_objects=False)
     ax_n.set_ylim(0, max(1, summary["n_objects"].max()) * 1.2)
     ax_n.set_ylabel("QC-passed objects per nucleus")
     ax_n.set_title("F) Objects per nucleus", fontsize=13, fontweight="bold")
@@ -1657,11 +1714,15 @@ def build_condition_comparison_figure(primary, min_size, max_size, order=None, n
     for axis in (ax_size, ax_k, ax_fa, ax_n):
         axis.set_xticks(range(len(conditions)))
         axis.set_xticklabels(tick_labels, fontsize=9)
-    fig.suptitle(
-        "Conditions side by side — box and small dots: objects, large dots: nucleus medians.\n"
-        "Compare conditions by nuclei, not by pooled objects.",
-        fontsize=11,
-    )
+    if show_objects:
+        heading = ("Conditions side by side — large dots: nucleus medians, box: their spread (whiskers min–max), "
+                   "small dots: objects.\nCompare conditions by nuclei, not by pooled objects.")
+    else:
+        heading = ("Conditions side by side — large dots: nucleus medians, box: their spread (whiskers min–max); "
+                   "C, E: median of the objects "
+                   "per size bin, band = interquartile range.\nCompare conditions by nuclei, not by pooled objects. "
+                   "Dotted line: lower size bound of the analysis.")
+    fig.suptitle(heading, fontsize=11)
     bottom = 0.0
     if note:
         fig.text(0.01, 0.01, note, ha="left", va="bottom", fontsize=9, color="#8B0000")
@@ -1845,7 +1906,7 @@ def build_class_bar_figure(table, nucleus_table, order, colors):
     return fig
 
 
-def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False, shape_metric="3d"):
+def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False, shape_metric="3d", show_objects=False):
     labels, group_runs = _load_compare_groups(groups, shape_metric)
 
     #Each group has one policy now, so its first run stands for the group.
@@ -1948,6 +2009,7 @@ def compare_run_groups(groups, output_path, nuclei=None, per_nucleus=False, shap
         note=note,
         colors=colors,
         fit_k_axis=True,
+        show_objects=show_objects,
     )
     fig.savefig(plot_path, dpi=300)
     plt.close(fig)
