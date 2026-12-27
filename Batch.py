@@ -314,6 +314,26 @@ def nucleus_roi_labels(mask):
     return _interpolate_or_extrude_roi(mask)
 
 
+#Mean nucleoplasm intensity of one nucleus in every Z slice (NaN = no nucleoplasm in that slice).
+def _nucleoplasm_slice_means(img_intensity, bg_mask):
+    if bg_mask.ndim == 2:
+        img_intensity, bg_mask = img_intensity[np.newaxis], bg_mask[np.newaxis]
+    return np.array([
+        float(np.mean(plane[inside])) if inside.any() else np.nan
+        for plane, inside in zip(img_intensity, bg_mask)
+    ])
+
+
+#Nucleoplasm mean of the slices an object lies in, weighted by its voxel count per slice.
+def _same_slice_nucleoplasm(coords, slice_means):
+    if slice_means is None:
+        return np.nan
+    z = coords[:, 0] if coords.shape[1] == 3 else np.zeros(len(coords), dtype=int)
+    weights = np.bincount(z, minlength=len(slice_means))
+    usable = (weights > 0) & np.isfinite(slice_means)
+    return float(np.average(slice_means[usable], weights=weights[usable])) if usable.any() else np.nan
+
+
 #Detect split silhouettes without deciding biological object identity.
 def _max_components_per_z_slice(object_mask):
     if object_mask.ndim != 3:
@@ -878,10 +898,12 @@ def process_condensates(
     }.get(roi_source)
     cell_ids = np.unique(extruded_mask[extruded_mask > 0]) if k_no_nucleus_reason is None else []
     nucleoplasm_means = {}
+    nucleoplasm_slice_means = {}
     for cid in cell_ids:
         bg_mask = (extruded_mask == cid) & (labeled_mask == 0)
         if valid_voxels is not None:
             bg_mask &= valid_voxels
+        nucleoplasm_slice_means[cid] = _nucleoplasm_slice_means(img_intensity, bg_mask)
 
         if is_3d:
             #Per-cell Z-bounds: only Z-slices where THIS cell has labeled objects
@@ -949,6 +971,11 @@ def process_condensates(
                 k_invalid_reason = ""
         part_coeff = round(net_mean_int / net_bg_int, 2) if np.isfinite(net_bg_int) and net_bg_int > 0 else np.nan
 
+        #Second, additional K: nucleoplasm of only the Z slices the object lies in. The standard
+        #nucleoplasm mean also contains dim slices at the top/bottom of the nucleus.
+        bg_same_z = _same_slice_nucleoplasm(region.coords, nucleoplasm_slice_means.get(cell_id))
+        net_bg_same_z = bg_same_z - k_offset
+        k_same_z = round(net_mean_int / net_bg_same_z, 2) if np.isfinite(net_bg_same_z) and net_bg_same_z > 0 else np.nan
 
         row = {
             "filename": tif_path.name,
@@ -964,6 +991,8 @@ def process_condensates(
             "integrated_density": round(region.area * mean_int, 2),
             "nucleoplasm_mean_intensity": round(bg_int, 2) if np.isfinite(bg_int) else np.nan,
             "partition_coefficient": part_coeff,
+            "nucleoplasm_same_z_mean_intensity": round(bg_same_z, 2) if np.isfinite(bg_same_z) else np.nan,
+            "partition_coefficient_same_z": k_same_z,
             "K_offset_adu": float(k_offset),
             "K_offset_method": "explicit_setting",
             "K_offset_source": str(detector_offset_source),

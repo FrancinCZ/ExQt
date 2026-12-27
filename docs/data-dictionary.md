@@ -43,6 +43,8 @@ This reference document defines all 30+ columns exported in ExQt's primary measu
 | `K_offset_method` | - | `string` | How the offset was obtained; currently always `explicit_setting`. |
 | `K_offset_source` | - | `string` | Where the explicit value came from: `manual` or `lif_photon_counting` (read from a Leica .lif file, details in `*_metadata.json`). |
 | `partition_coefficient` | - | `float` | Intensity ratio: $\max(I_{\text{cond}} - \text{offset}, 0) / (I_{\text{nuc}} - \text{offset})$. NaN when `K_valid` is `False`. |
+| `nucleoplasm_same_z_mean_intensity` | ADU | `float` | Nucleoplasm mean from only the Z slices the object lies in: per-slice means weighted by the object's voxel count in each slice ($I_{\text{nuc,z}}$). |
+| `partition_coefficient_same_z` | - | `float` | Additional $K$ with $I_{\text{nuc,z}}$ instead of $I_{\text{nuc}}$. Dim slices at the top/bottom of the nucleus lower $I_{\text{nuc}}$ and raise `partition_coefficient`; this column is not affected. Plots and summaries use `partition_coefficient`. |
 | `K_valid` | - | `boolean` | `True` if a manual ROI nucleoplasm exists and $I_{\text{nuc}} - \text{offset} > 0$. K < 1 is not filtered. |
 | `K_invalid_reason` | - | `string` | `auto_roi_no_nucleoplasm`, `empty_fallback_fov_no_nucleoplasm` (nothing drawn, whole field of view used), `no_nucleoplasm`, or `negative_denominator`. |
 

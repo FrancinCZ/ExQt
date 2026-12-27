@@ -21,7 +21,8 @@ REPORT_PRIMARY_COLUMNS = [
     "filename", "cell_id", "object_id", "Z_px", "Y_px", "X_px",
     "volume_px", "volume_bio_um3", "volume_gel_um3", "equivalent_diameter_um",
     "mean_intensity", "max_intensity", "integrated_density",
-    "nucleoplasm_mean_intensity", "partition_coefficient", "K_offset_adu", "K_offset_method", "K_valid", "K_invalid_reason",
+    "nucleoplasm_mean_intensity", "partition_coefficient",
+    "nucleoplasm_same_z_mean_intensity", "partition_coefficient_same_z", "K_offset_adu", "K_offset_method", "K_valid", "K_invalid_reason",
     "condensate_class", "mean_intensity_core", "mean_intensity_middle", "mean_intensity_shell",
     "Delta_intensity_core_shell", "gradient_p_core_shell", "gradient_significant",
     "A_object", "A_shell", "A_middle", "A_core",
@@ -38,7 +39,8 @@ REPORT_PRIMARY_COLUMNS = [
 REPORT_EXCLUDED_COLUMNS = [
     "filename", "cell_id", "object_id", "Z_px", "Y_px", "X_px",
     "volume_px", "volume_bio_um3", "volume_gel_um3", "equivalent_diameter_um",
-    "mean_intensity", "nucleoplasm_mean_intensity", "partition_coefficient", "condensate_class",
+    "mean_intensity", "nucleoplasm_mean_intensity", "partition_coefficient",
+    "nucleoplasm_same_z_mean_intensity", "partition_coefficient_same_z", "condensate_class",
     "A_shell", "A_middle", "A_core",
     "Delta_A_middle_shell", "Delta_A_core_middle", "Delta_A_core_shell",
     "mode_a_core_voxels", "mode_a_empty_layers",
@@ -488,8 +490,12 @@ def _write_summary_sheet(writer, raw, primary, excluded, report_df, size_col, fi
     fa_complete_ranges = []
     for sheet_name, frame in (("Primary_Objects", primary), ("QC_Excluded", excluded)):
         if "fa_complete" in frame.columns:
+            # Excel booleans: COUNTIF(range, 1) would never count TRUE.
             rng = _column_range(sheet_name, frame, "fa_complete")
-            fa_complete_ranges.append(f'COUNTIF({rng},1)')
+            fa_complete_ranges.append(f'COUNTIF({rng},TRUE)')
+        elif sheet_name == "Primary_Objects" and "Delta_A_core_shell" in frame.columns:
+            # Small objects kept without a radial profile have no Delta A.
+            fa_complete_ranges.append(f'COUNT({_column_range(sheet_name, frame, "Delta_A_core_shell")})')
         elif sheet_name == "Primary_Objects":
             fa_complete_ranges.append(_count_formula(sheet_name, frame, "object_id"))
     complete_formula = "+".join(fa_complete_ranges) or "0"
@@ -532,11 +538,14 @@ def _write_summary_sheet(writer, raw, primary, excluded, report_df, size_col, fi
         primary_stats.extend([
             ("Mean Delta A (core − shell)", f'=IFERROR(AVERAGE({rng}),"")', "Geometric FA difference."),
             ("Median Delta A (core − shell)", f'=IFERROR(MEDIAN({rng}),"")', "Geometric FA difference."),
-            ("Fraction with Delta A > 0", f'=IFERROR(COUNTIF({rng},">0")/{primary_count},0)', "Direction only; not proof of LLPS."),
+            ("Fraction with Delta A > 0", f'=IFERROR(COUNTIF({rng},">0")/COUNT({rng}),"")',
+             "Among objects with a radial profile. Direction only; not proof of LLPS."),
         ])
-    if "radial_monotonic" in primary.columns:
+    if "radial_monotonic" in primary.columns and "Delta_A_core_shell" in primary.columns:
         rng = _column_range("Primary_Objects", primary, "radial_monotonic")
-        primary_stats.append(("Monotonic shell ≤ middle ≤ core", f'=IFERROR(COUNTIF({rng},1)/{primary_count},0)', "Fraction of primary objects."))
+        profile_rng = _column_range("Primary_Objects", primary, "Delta_A_core_shell")
+        primary_stats.append(("Monotonic shell ≤ middle ≤ core", f'=IFERROR(COUNTIF({rng},TRUE)/COUNT({profile_rng}),"")',
+                              "Fraction of primary objects with a radial profile."))
     ws["E4"], ws["F4"], ws["G4"] = "Metric", "Value", "Definition"
     for row_index, (label, formula, definition) in enumerate(primary_stats[:8], start=5):
         ws.cell(row=row_index, column=5, value=label)
@@ -815,28 +824,36 @@ def _style_merge_summary(ws):
         ws.column_dimensions[column].width = width
 
 
+#Fractions about the radial profile use only objects that have one (small kept objects do not).
+def _radial_profile_fractions(primary):
+    if not len(primary) or "Delta_A_core_shell" not in primary.columns:
+        return np.nan, np.nan
+    delta = pd.to_numeric(primary["Delta_A_core_shell"], errors="coerce")
+    measured = delta.notna()
+    if not measured.any():
+        return np.nan, np.nan
+    monotonic = (
+        _as_bool_series(primary.loc[measured, "radial_monotonic"]).mean()
+        if "radial_monotonic" in primary.columns else np.nan
+    )
+    return delta[measured].gt(0).mean(), monotonic
+
+
 def _write_merge_summary(writer, run_stats, primary, fingerprint, root):
     ws = writer.book.create_sheet("Merge_Summary", 0)
     writer.sheets["Merge_Summary"] = ws
     ws.append([])
     ws.append([])
     ws.append(["Metric", "Value", "Unit / status", "Interpretation", "Scope", "Notes"])
-    positive_fraction = (
-        pd.to_numeric(primary.get("Delta_A_core_shell"), errors="coerce").gt(0).mean()
-        if len(primary) and "Delta_A_core_shell" in primary.columns else np.nan
-    )
-    monotonic_fraction = (
-        _as_bool_series(primary["radial_monotonic"]).mean()
-        if len(primary) and "radial_monotonic" in primary.columns else np.nan
-    )
+    positive_fraction, monotonic_fraction = _radial_profile_fractions(primary)
     rows = [
         ("Included runs", len(run_stats), "runs", "Independent image/run units", "run level", "Use runs—not condensates—as n for inference."),
         ("Merged primary objects", len(primary), "objects", "Descriptive pooled object count", "object level", "Not an independent biological n."),
         ("QC fingerprint", f"{fingerprint[:16]}…", "MATCH", "All included QC-relevant settings are identical", "policy", "Full fingerprint is available in Per_Run_Stats."),
         ("Median run acceptance", run_stats["qc_acceptance_rate"].median(), "fraction", "Median primary / size-eligible", "run level", ""),
         ("Median pooled Delta A", primary["Delta_A_core_shell"].median() if "Delta_A_core_shell" in primary else np.nan, "FA difference", "Core − shell", "object level", "Descriptive only."),
-        ("Pooled fraction Delta A > 0", positive_fraction, "fraction", "Direction of radial FA change", "object level", "Not proof of LLPS."),
-        ("Pooled monotonic fraction", monotonic_fraction, "fraction", "Shell ≤ middle ≤ core", "object level", "Not proof of LLPS."),
+        ("Pooled fraction Delta A > 0", positive_fraction, "fraction", "Direction of radial FA change", "object level", "Among objects with a radial profile. Not proof of LLPS."),
+        ("Pooled monotonic fraction", monotonic_fraction, "fraction", "Shell ≤ middle ≤ core", "object level", "Among objects with a radial profile. Not proof of LLPS."),
     ]
     for row in rows:
         ws.append(list(row))
@@ -1266,9 +1283,7 @@ def merge_statistics_folder(folder, output_path=None, include_raw=False, csv_pat
             "median_size": primary[run["size_col"]].median() if len(primary) else np.nan,
             "median_delta_a": primary["Delta_A_core_shell"].median()
             if len(primary) and "Delta_A_core_shell" in primary.columns else np.nan,
-            "fraction_delta_a_positive": pd.to_numeric(
-                primary.get("Delta_A_core_shell"), errors="coerce"
-            ).gt(0).mean() if len(primary) and "Delta_A_core_shell" in primary.columns else np.nan,
+            "fraction_delta_a_positive": _radial_profile_fractions(primary)[0],
             "median_partition_coefficient": float(primary["partition_coefficient"].dropna().median())
             if len(primary) and "partition_coefficient" in primary.columns and not primary["partition_coefficient"].dropna().empty else np.nan,
             "pixel_size_nm": _metadata_value(run["metadata"], "parameters.pixel_size_nm"),
@@ -2094,6 +2109,9 @@ def generate_rezim_a_plots(csv_filename, min_size=None, max_size=None):
 
     complete_fa = valid_flags & df[numeric_columns].notna().all(axis=1).to_numpy()
     primary_include = _as_bool_series(df["mode_a_primary_include"]).to_numpy()
+    #Same rule as the main report: a stack with alignment REVIEW inside the ROI is never primary.
+    if "alignment_status" in df.columns:
+        primary_include = primary_include & df["alignment_status"].astype(str).ne("REVIEW").to_numpy()
 
     size_eligible = np.ones(len(df), dtype=bool)
     if min_size is not None or max_size is not None:
