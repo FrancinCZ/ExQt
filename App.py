@@ -56,6 +56,7 @@ from calibration_policy import (
 from size_preview import collect_size_preview
 from roi_tools import (
     live_shape_numbers, load_saved_roi, roi_coverage_warnings, roi_instructions, shape_nucleus_ids,
+    small_roi_warnings,
 )
 
 
@@ -2416,12 +2417,23 @@ class ExQt(QMainWindow):
         self.viewer.add_labels(np.asarray(cells, dtype=np.int32), **preview_kwargs)
         self.viewer.layers.selection.active = layer
         mask_layer = self.viewer.layers["Mask Condensates"] if "Mask Condensates" in self.viewer.layers else None
-        self._roi_warnings = (
+        self._roi_warnings = small_roi_warnings(cells) + (
             roi_coverage_warnings(cells, mask_layer.data)
             if mask_layer is not None and np.shape(mask_layer.data) == np.shape(cells) else []
         )
         n_nuclei = len([v for v in np.unique(cells) if v > 0])
         self._update_roi_help(f"Preview: {n_nuclei} {'nucleus' if n_nuclei == 1 else 'nuclei'}.")
+
+    #True when no nucleus is suspiciously small, or the user wants to keep it.
+    def _small_roi_accepted(self, cells):
+        warnings = small_roi_warnings(cells)
+        if not warnings:
+            return True
+        reply = QMessageBox.question(
+            self, "Very small ROI", "\n".join(warnings) + "\n\nContinue with this ROI anyway?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        return reply == QMessageBox.Yes
 
     def _hide_roi_controls(self):
         for name in ("ROI preview",):
@@ -2445,6 +2457,8 @@ class ExQt(QMainWindow):
             QMessageBox.warning(self, "Saved ROI cannot be reused",
                                 "The saved ROI cannot be rebuilt into the same nuclei. Please draw the ROI.")
             self.btn_use_saved_roi.hide()
+            return
+        if not self._small_roi_accepted(saved):
             return
         if "Draw ROI" in self.viewer.layers:
             self.viewer.layers.remove("Draw ROI")
@@ -2476,9 +2490,11 @@ class ExQt(QMainWindow):
         # instead of failing the whole image later in the worker.
         if mask_data is not None and mask_data.ndim in (2, 3) and mask_data.max() > 0:
             try:
-                nucleus_roi_labels(mask_data)
+                cells = nucleus_roi_labels(mask_data)
             except ValueError as error:
                 QMessageBox.warning(self, "ROI cannot be used", f"{error}\n\nFix the drawn shapes and confirm again.")
+                return
+            if not self._small_roi_accepted(cells):
                 return
         if roi_layer_name is not None:
             self.viewer.layers.remove(roi_layer_name)

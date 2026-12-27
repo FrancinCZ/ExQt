@@ -6,6 +6,11 @@ import tifffile
 
 #An ROI covering more than this fraction of slices without any mask object is reported.
 EMPTY_SLICE_WARNING_FRACTION = 0.2
+#A nucleus ROI below this area (at most 0.1 % of a small image), or below this fraction of the
+#largest nucleus, is probably a stray click.
+SMALL_ROI_MIN_PIXELS = 100
+SMALL_ROI_MAX_IMAGE_FRACTION = 0.001
+SMALL_ROI_FRACTION_OF_LARGEST = 0.05
 
 
 def roi_instructions(is_3d, n_shapes, has_saved_roi=False):
@@ -62,6 +67,23 @@ def roi_coverage_warnings(cell_labels, condensate_mask, max_empty_fraction=EMPTY
                 "excluded by QC (see Settings: Keep objects cut by the first/last Z slice)."
             )
     return warnings
+
+
+def small_roi_warnings(cell_labels):
+    """Warn per nucleus whose ROI is far too small for a nucleus (e.g. an accidental click)."""
+    cells = np.asarray(cell_labels)
+    planes = cells if cells.ndim == 3 else cells[np.newaxis]
+    #Largest area of every label in any slice.
+    n_labels = int(cells.max()) + 1
+    areas = np.max([np.bincount(plane.ravel(), minlength=n_labels) for plane in planes], axis=0)
+    areas[0] = 0
+    smallest = min(SMALL_ROI_MIN_PIXELS, SMALL_ROI_MAX_IMAGE_FRACTION * planes[0].size)
+    limit = max(smallest, SMALL_ROI_FRACTION_OF_LARGEST * areas.max())
+    return [
+        f"Nucleus {cell_id}: its ROI has only {int(areas[cell_id])} px, probably an accidental click. "
+        "Delete the shape if it is not a nucleus."
+        for cell_id in np.flatnonzero(areas) if areas[cell_id] < limit
+    ]
 
 
 def load_saved_roi(path, shape):
